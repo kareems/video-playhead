@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "IG Video Scrubber",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Hover over an Instagram video to show a draggable playback timeline.",
   "content_scripts": [
     {

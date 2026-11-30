@@ -25,6 +25,7 @@
       user-select: none;
     }
     span { white-space: nowrap; }
+    :host([data-compact]) span { display: none; }
     input {
       appearance: none; flex: 1; min-width: 32px; height: 28px; margin: 0;
       background: transparent; cursor: pointer; touch-action: none;
@@ -56,6 +57,8 @@
   let frame = 0;
   let dragging = false;
   let keyboardSeeking = false;
+  let controls = null;
+  const videoSize = new ResizeObserver(schedule);
 
   function formatTime(seconds) {
     const whole = Math.floor(seconds);
@@ -100,13 +103,64 @@
     return null;
   }
 
+  // Include sibling overlays even when the video lives inside its own wrapper.
+  function playerContainer(bounds) {
+    let root = video.parentElement;
+    while (root.parentElement && root.parentElement !== document.body) {
+      if (root.matches('article, dialog, [role="dialog"], main, [role="main"]')) break;
+      const r = root.getBoundingClientRect();
+      if (r.height > bounds.height + 96 || r.width > bounds.width + 96) break;
+      root = root.parentElement;
+    }
+    return root;
+  }
+
+  function controlRow(bounds) {
+    const corners = {};
+    if (!controls) {
+      const interactive = 'button, [role="button"], a[href]';
+      const icons = playerContainer(bounds).querySelectorAll(interactive + ", svg");
+      controls = new Set(Array.from(icons, icon => icon.closest(interactive) || icon));
+    }
+    for (const target of controls) {
+      const r = target.getBoundingClientRect();
+      if (r.width < 12 || r.width > 88 || r.height < 12 || r.height > 72) continue;
+      const centerX = r.left + r.width / 2;
+      const centerY = r.top + r.height / 2;
+      const fromBottom = bounds.bottom - centerY;
+      const fromLeft = centerX - bounds.left;
+      const fromRight = bounds.right - centerX;
+      const fromSide = Math.min(fromLeft, fromRight);
+      if (fromBottom < 0 || fromBottom > Math.min(88, bounds.height / 3) ||
+          fromSide < 0 || fromSide > Math.min(96, bounds.width / 3)) continue;
+      if (!target.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+      const side = fromLeft < fromRight ? "left" : "right";
+      const distance = Math.hypot(fromBottom, fromSide);
+      if (!corners[side] || distance < corners[side].distance) {
+        const inset = side === "left" ? r.right - bounds.left : bounds.right - r.left;
+        corners[side] = { inset, centerY, distance };
+      }
+    }
+    // Mirror a lone control. Reserve both corners while Instagram loads its controls.
+    const { left, right } = corners;
+    return {
+      leftInset: left?.inset ?? right?.inset ?? 48,
+      rightInset: right?.inset ?? left?.inset ?? 48,
+      centerY: left && right ? (left.centerY + right.centerY) / 2 :
+        (left?.centerY ?? right?.centerY ?? bounds.bottom - 29)
+    };
+  }
+
   function update() {
     frame = 0;
     const retain = dragging || (keyboardSeeking && shadow.activeElement === range);
     const next = retain && usable(video) ? video : underPointer();
     if (next !== video) {
       video?.removeEventListener("timeupdate", paint);
+      videoSize.disconnect();
+      controls = null;
       video = next;
+      if (video) videoSize.observe(video);
       video?.addEventListener("timeupdate", paint);
     }
     if (!video) {
@@ -114,18 +168,21 @@
       return;
     }
     const r = video.getBoundingClientRect();
-    const left = Math.max(0, r.left);
-    const right = Math.min(document.documentElement.clientWidth, r.right);
+    const row = controlRow(r);
+    const gap = 8;
+    const left = Math.max(0, r.left + row.leftInset) + gap;
+    const right = Math.min(document.documentElement.clientWidth, r.right - row.rightInset) - gap;
     const bottom = Math.min(window.innerHeight, r.bottom);
-    const width = Math.min(right - left - 24, 420);
-    if (width < 148 || bottom - Math.max(0, r.top) < 60) {
+    const width = Math.min(right - left, 420);
+    if (width < 60 || bottom - Math.max(0, r.top) < 60) {
       host.hidden = true;
       return;
     }
     const container = video.closest("dialog[open]") || document.fullscreenElement || document.body;
     if (host.parentNode !== container) container.append(host);
     host.style.setProperty("--ig-left", (left + (right - left - width) / 2) + "px");
-    host.style.setProperty("--ig-top", (bottom - 46) + "px");
+    host.style.setProperty("--ig-top", (Math.min(row.centerY, bottom - 17) - 17) + "px");
+    host.toggleAttribute("data-compact", width < 148);
     host.style.setProperty("--ig-width", width + "px");
     host.hidden = false;
     paint();
@@ -152,7 +209,10 @@
     document.addEventListener(type, schedule, true);
   }
   new MutationObserver(records => {
-    if ((pointer || video) && records.some(r => r.target !== host && r.target.getRootNode() !== shadow)) schedule();
+    if ((pointer || video) && records.some(r => r.target !== host && r.target.getRootNode() !== shadow)) {
+      controls = null;
+      schedule();
+    }
   }).observe(document.body, { childList: true, subtree: true });
 
   function seekAtPointer(event) {
